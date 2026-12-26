@@ -499,7 +499,10 @@ def api_auto_detect_slots(token: str):
             timestamp = None
 
     try:
-        slots = cv.auto_detect_parking_slots(info["path"], prefix=prefix, timestamp=timestamp)
+        result = cv.auto_detect_parking_slots_with_meta(
+            info["path"], prefix=prefix, timestamp=timestamp
+        )
+        slots = result["slots"]
         if id_area:
             db_slots = [
                 {
@@ -519,6 +522,8 @@ def api_auto_detect_slots(token: str):
             "total": len(slots),
             "terisi": terisi,
             "kosong": kosong,
+            "reference_time": result["reference_time"],
+            "reference_frame_b64": result["reference_frame_b64"],
         })
     except Exception as e:
         logger.exception("Gagal deteksi otomatis slot parkir")
