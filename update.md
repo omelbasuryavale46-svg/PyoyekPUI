@@ -31,7 +31,7 @@ Pembaruan ini berfokus pada penyelesaian masalah utama dari versi awal (v1/v2) m
 | `src/pages/DashboardPage.tsx` | Frontend / UI | Integrasi live stream MJPEG (`getProcessingStreamUrl()`) saat pemantauan aktif, dukungan input file `.mov`/`.MOV`, pengoperan `videoToken` & `frameImage` ke editor kalibrasi, serta percepatan sampel OCR (`4` frame). |
 | `src/components/parking/VideoProcessorPanel.tsx` | Frontend / UI | Penggunaan `getProcessingStreamUrl()` untuk tayangan *live stream* pemantauan dan penambahan ekstensi `.mov` pada input file. |
 | `src/hooks/useVideoSession.ts` | Frontend / Hook | *Adaptive polling interval*: `600 ms` saat sesi video aktif berjalan dan `2000 ms` saat *idle*. |
-| `src/services/parkingService.ts` | Frontend / API | Penambahan fungsi `getProcessingStreamUrl()`, `autoDetectSlots()`, penyesuaian `BASE_URL` (`http://192.168.1.16:5069`), dan perbaikan struktur blok `try-catch` pada `apiFetch`. |
+| `src/services/parkingService.ts` | Frontend / API | Penambahan fungsi `getProcessingStreamUrl()`, `autoDetectSlots()`, penyesuaian `BASE_URL` (`http://192.168.1.17:5069`), dan perbaikan struktur blok `try-catch` pada `apiFetch`. |
 | `src/types/parking.ts` | Frontend / Types | Penambahan tipe `AutoDetectSlotItem`, `AutoDetectSlotsResult`, dan properti `status_terkini` pada `DynamicSlotItem`. |
 | `README.md` | Dokumentasi | Pembaruan alamat server backend & konfigurasi default. |
 
@@ -138,6 +138,6 @@ Pembaruan ini berfokus pada penyelesaian masalah utama dari versi awal (v1/v2) m
 * **Pembersihan Direktori `backend/uploads/`:**
   * Menghapus 50 file duplikat video rekaman dan gambar ekstraksi frame sementara, membebaskan ruang penyimpanan sebesar **~2,55 GB** (menyisakan `.gitkeep`).
 * **Konfigurasi Jaringan & Perbaikan Sintaks:**
-  * Menyesuaikan port Flask ke `5069` dan alamat host ke `http://192.168.1.16:5069`.
+  * Menyesuaikan port Flask ke `5069` dan alamat host ke `http://192.168.1.17:5069`.
   * Memperbaiki struktur blok `try-catch` dan `AbortSignal.timeout(5000)` pada fungsi `apiFetch` di `src/services/parkingService.ts` serta memverifikasi build produksi (`tsc -b && vite build`) bebas dari error.
 

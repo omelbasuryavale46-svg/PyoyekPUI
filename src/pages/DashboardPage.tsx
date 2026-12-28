@@ -197,7 +197,7 @@ export default function DashboardPage() {
         <div>
           <p className="text-sm font-semibold text-zinc-800">Backend Tidak Dapat Dijangkau</p>
           <p className="text-xs text-zinc-500 mt-1 max-w-sm">
-            Pastikan Flask backend berjalan di <code className="text-xs bg-zinc-100 px-1 rounded">192.168.1.16:5069</code>.
+            Pastikan Flask backend berjalan di <code className="text-xs bg-zinc-100 px-1 rounded">192.168.1.17:5069</code>.
           </p>
         </div>
         <button

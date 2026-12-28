@@ -455,7 +455,7 @@ export default function SlotCalibrationEditor({
                 : frameImage
                   ? (frameImage.startsWith('data:') ? frameImage : `data:image/jpeg;base64,${frameImage}`)
                   : videoToken
-                    ? `${import.meta.env.VITE_API_URL ?? 'http://192.168.1.16:5069'}/api/videos/${videoToken}/frame`
+                    ? `${import.meta.env.VITE_API_URL ?? 'http://192.168.1.17:5069'}/api/videos/${videoToken}/frame`
                     : ''
             }
             alt="Frame Acuan Kalibrasi Slot"
