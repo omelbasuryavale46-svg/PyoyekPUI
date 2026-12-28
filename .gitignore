@@ -14,6 +14,7 @@ dist-ssr
 .env
 backend/.venv/
 backend/uploads/
+example-vidio/
 *.pt
 __pycache__/
 *.py[cod]

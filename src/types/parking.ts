@@ -99,6 +99,8 @@ export interface AutoDetectSlotsResult {
   total: number;
   terisi: number;
   kosong: number;
+  reference_time?: number;
+  reference_frame_b64?: string | null;
 }
 
 export interface HistoryEntry {

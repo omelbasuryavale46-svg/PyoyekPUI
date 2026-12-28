@@ -1,5 +1,5 @@
 // ============================================================
-// API SERVICE — Koneksi ke Flask Backend (192.168.1.25:5069)
+// API SERVICE — Koneksi ke Flask Backend (192.168.1.16:5069)
 // Jika backend offline, beberapa fungsi mengembalikan data
 // fallback kosong agar dashboard tidak menampilkan hasil deteksi buatan.
 // ============================================================
@@ -19,7 +19,7 @@ import type {
   AutoDetectSlotsResult,
 } from '../types/parking';
 
-const BASE_URL = import.meta.env.VITE_API_URL ?? 'http://192.168.1.25:5069';
+const BASE_URL = import.meta.env.VITE_API_URL ?? 'http://192.168.1.16:5069';
 
 // ─── Helper fetch ────────────────────────────────────────────
 async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {

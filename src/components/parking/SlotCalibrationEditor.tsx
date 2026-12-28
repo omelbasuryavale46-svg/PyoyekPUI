@@ -100,9 +100,10 @@ export default function SlotCalibrationEditor({
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   const [isAutoDetecting, setIsAutoDetecting] = useState<boolean>(false);
+  const [detectedFrameImage, setDetectedFrameImage] = useState<string | null>(null);
   const autoDetectRanRef = useRef(false);
 
-  const handleAutoDetect = async () => {
+  const handleAutoDetect = async (autoSelectBestFrame = false) => {
     if (!videoToken) {
       setError('Token video tidak ditemukan untuk menjalankan deteksi otomatis.');
       return;
@@ -110,7 +111,12 @@ export default function SlotCalibrationEditor({
     setIsAutoDetecting(true);
     setError(null);
     setSuccessMsg(null);
-    const targetTime = videoRef.current ? videoRef.current.currentTime : (currentTime || 0);
+    const scrubbedTime = videoRef.current ? videoRef.current.currentTime : currentTime;
+    // Pilih frame stabil otomatis jika dipicu saat awal load, mode fallback gambar (.MOV), atau belum digeser (> 0)
+    const targetTime =
+      autoSelectBestFrame || useImageFallback || scrubbedTime <= 0
+        ? undefined
+        : scrubbedTime;
     try {
       const res = await autoDetectSlots(videoToken, blockPrefix, effectiveArea?.id_area, targetTime);
       if (res.slots && res.slots.length > 0) {
@@ -122,7 +128,15 @@ export default function SlotCalibrationEditor({
         }));
         setSlotList(detectedLocalSlots);
         setSelectedSlotIndex(0);
-        const timeInfo = ` pada posisi ${Math.floor(targetTime / 60).toString().padStart(2, '0')}:${Math.floor(targetTime % 60).toString().padStart(2, '0')}`;
+        if (res.reference_frame_b64) {
+          setDetectedFrameImage(res.reference_frame_b64);
+        }
+        const usedTime = res.reference_time ?? targetTime ?? 0;
+        if (!useImageFallback && videoRef.current && res.reference_time !== undefined) {
+          videoRef.current.currentTime = res.reference_time;
+          setCurrentTime(res.reference_time);
+        }
+        const timeInfo = ` pada posisi ${Math.floor(usedTime / 60).toString().padStart(2, '0')}:${Math.floor(usedTime % 60).toString().padStart(2, '0')}`;
         setSuccessMsg(`✨ YOLO11 Berhasil Memetakan: ${res.total} Slot (${res.kosong} Kosong 🟩, ${res.terisi} Terisi 🟥)${timeInfo}`);
         if (onSlotsSaved) onSlotsSaved();
       } else {
@@ -140,7 +154,7 @@ export default function SlotCalibrationEditor({
       const hasDrawnSlots = slotList.some((s) => s.points.length >= 3);
       if (!hasDrawnSlots) {
         autoDetectRanRef.current = true;
-        void handleAutoDetect();
+        void handleAutoDetect(true);
       }
     }
   }, [videoToken]);
@@ -348,7 +362,7 @@ export default function SlotCalibrationEditor({
           {videoToken && (
             <button
               type="button"
-              onClick={handleAutoDetect}
+              onClick={() => void handleAutoDetect(false)}
               disabled={isAutoDetecting}
               className="flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white rounded-lg text-xs font-semibold shadow-sm transition-all disabled:opacity-60"
             >
@@ -436,11 +450,13 @@ export default function SlotCalibrationEditor({
         {useImageFallback ? (
           <img
             src={
-              frameImage
-                ? (frameImage.startsWith('data:') ? frameImage : `data:image/jpeg;base64,${frameImage}`)
-                : videoToken
-                  ? `http://192.168.1.25:5069/api/videos/${videoToken}/frame`
-                  : ''
+              detectedFrameImage
+                ? `data:image/jpeg;base64,${detectedFrameImage}`
+                : frameImage
+                  ? (frameImage.startsWith('data:') ? frameImage : `data:image/jpeg;base64,${frameImage}`)
+                  : videoToken
+                    ? `${import.meta.env.VITE_API_URL ?? 'http://192.168.1.16:5069'}/api/videos/${videoToken}/frame`
+                    : ''
             }
             alt="Frame Acuan Kalibrasi Slot"
             onLoad={(event) => {

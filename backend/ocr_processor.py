@@ -56,20 +56,42 @@ def _get_reader(languages: list[str] | None = None, gpu: bool | None = None):
 # ─── Disambiguasi & Heuristik Kode Tiang Parkir ───────────────
 # Pola lantai parkir mall (Pakuwon Mall Jogja)
 _LANTAI_PATTERNS: list[tuple[re.Pattern, Optional[str]]] = [
-    (re.compile(r'\b(GF|GROUND[\s\-]?FLOOR?)\b',             re.I), 'Ground Floor'),
-    (re.compile(r'\b(LG|LOWER[\s\-]?GROUND)\b',              re.I), 'Lower Ground'),
-    (re.compile(r'\b(UG|UPPER[\s\-]?GROUND)\b',              re.I), 'Upper Ground'),
-    (re.compile(r'\b(RF|ROOF[\s\-]?TOP?|ROOFTOP)\b',         re.I), 'Rooftop'),
-    (re.compile(r'\b(?:LEVEL|LT|LANTAI)[\s\-]?([0-9]+)\b',   re.I), None),
-    (re.compile(r'\bL([0-9]+)\b',                            re.I), None),
-    (re.compile(r'\b(?:BASEMENT)[\s\-]?([0-9]+)\b',          re.I), None),
+    (re.compile(r'^(?:LANTAI[\s\-]+)?(GF|GROUND[\s\-]?FLOOR?)$',   re.I), 'Ground Floor'),
+    (re.compile(r'^(?:LANTAI[\s\-]+)?(LG|LOWER[\s\-]?GROUND)$',    re.I), 'Lower Ground'),
+    (re.compile(r'^(?:LANTAI[\s\-]+)?(UG|UPPER[\s\-]?GROUND)$',    re.I), 'Upper Ground'),
+    (re.compile(r'^(?:LANTAI[\s\-]+)?(RF|ROOF[\s\-]?TOP?|ROOFTOP)$', re.I), 'Rooftop'),
+    (re.compile(r'^(?:LEVEL|LT|LANTAI)[\s\-]?([1-9])$',            re.I), None),
+    (re.compile(r'^L([1-9])$',                                      re.I), None),
+    (re.compile(r'^(?:BASEMENT|B)[\s\-]?([1-5])$',                  re.I), None),
+    (re.compile(r'^P[\s\-]?([1-6])$',                               re.I), None),
 ]
 
 _COMMON_EXCLUDE = {
     'NO', 'ID', 'OK', 'HP', 'CC', 'PC', 'THE', 'AND', 'FOR', 'ARE',
     'NOT', 'TO', 'IN', 'OF', 'DAN', 'DI', 'KE', 'YA', 'INI', 'ITU',
-    'EXIT', 'IN', 'OUT', 'MASUK', 'KELUAR', 'MAX', 'MIN', 'KM',
+    'EXIT', 'OUT', 'MASUK', 'KELUAR', 'MAX', 'MIN', 'KM', 'VIP',
+    'FO', 'PO', 'KO', 'EXPO', 'AZKO', 'SI', 'UC', 'PB', 'AA', 'AB',
+    'GM', 'Z33',
 }
+
+# Pola plat nomor kendaraan Indonesia / angka 3-4 digit agar tidak pernah dibaca sebagai tiang
+_LICENSE_PLATE_RE = re.compile(
+    r'(?:^|\b)[A-Z0-9@]{1,2}[\s*"\'\.\-]*\d{3,4}(?:[\s*"\'\.\-]*[A-Z0-9]{1,3})?(?:\b|$)',
+    re.I,
+)
+
+
+def is_license_plate_text(raw_text: str) -> bool:
+    """Deteksi apakah teks merupakan plat nomor kendaraan (misal: AA 1613 UC, AB 1087 SI, A4*1269 PB)."""
+    t = raw_text.strip()
+    if not t:
+        return False
+    # Kode tiang parkir tidak pernah memiliki angka 3-4 digit (seperti 1613, 1269, 1087, 3078)
+    if re.search(r'\d{3,}', t):
+        return True
+    if _LICENSE_PLATE_RE.search(t):
+        return True
+    return False
 
 
 def clean_and_disambiguate_text(raw_text: str) -> str:
@@ -77,18 +99,20 @@ def clean_and_disambiguate_text(raw_text: str) -> str:
     Perbaiki salah baca OCR karakter serupa pada kode tiang parkir.
     Contoh:
       - 'Bl' / 'BI' / 'B!' -> 'B1'
-      - 'Al' / 'AI' -> 'A1'
-      - 'D2O' -> 'D20'
+      - 'Pl' / 'PI' -> 'P1'
+      - 'D2O' -> 'D20' (hanya jika sudah ada digit, bukan kata murni seperti 'FO'/'PO')
       - 'B2i' / 'B2(-' -> 'B2'
-      - 'E1q' / 'E1?' -> 'E19'
+      - 'E1q' -> 'E19'
     """
     t = raw_text.strip()
-    # Bersihkan simbol/tanda baca asing di tepi
+    # Bersihkan simbol/tanda baca asing di tepi (pertahankan strip tengah seperti G-15, J-13)
     t = re.sub(r'^[^\w]+|[^\w]+$', '', t)
+    # Normalisasi spasi di sekitar tanda hubung: "G - 15" -> "G-15"
+    t = re.sub(r'\s*-\s*', '-', t)
 
-    # 1. Huruf + 'l' / 'I' / '|' / '!' -> Digit '1' (misal: Bl -> B1, AI -> A1)
-    m1 = re.match(r'^([A-Z])([lI|!1])$', t)
-    if m1:
+    # 1. Huruf lantai/blok umum + 'l' / 'I' / '|' / '!' -> Digit '1' (misal: Bl -> B1, PI -> P1)
+    m1 = re.match(r'^([A-GP])([lI|!1])$', t)
+    if m1 and t.upper() not in _COMMON_EXCLUDE:
         return f"{m1.group(1)}1"
 
     # 2. Huruf + digit tunggal + noise huruf kecil (misal: B2i -> B2, A3a -> A3)
@@ -96,8 +120,8 @@ def clean_and_disambiguate_text(raw_text: str) -> str:
     if m2:
         return m2.group(1)
 
-    # 3. Huruf + digit berakhiran 'O' -> '0' (misal: D2O -> D20, E2O -> E20)
-    m3 = re.match(r'^([A-Z]\d*)O$', t)
+    # 3. Huruf + MINIMAL 1 digit + 'O' -> '0' (misal: D2O -> D20, E2O -> E20; TIDAK mengubah 'FO' -> 'F0')
+    m3 = re.match(r'^([A-Z]\d+)O$', t)
     if m3:
         return f"{m3.group(1)}0"
 
@@ -106,47 +130,124 @@ def clean_and_disambiguate_text(raw_text: str) -> str:
     if m4:
         return f"{m4.group(1)}19"
 
+    # 5. Kode bertanda hubung dengan salah baca '6-15' -> biarkan jika tidak pasti,
+    #    tapi perbaiki 'J-l3'/'J-I3' -> 'J-13', 'G-l5' -> 'G-15'
+    m5 = re.match(r'^([A-Z])-([lI])(\d)$', t)
+    if m5:
+        return f"{m5.group(1)}-1{m5.group(3)}"
+
     return t
 
 
 def parse_parking_identifiers(text: str) -> tuple[Optional[str], Optional[str]]:
     """
-    Ekstrak kandidat (Lantai, Blok) dari teks yang telah dibersihkan.
+    Ekstrak kandidat (Lantai, Blok) dari teks penanda tiang yang telah dibersihkan.
+    Menolak plat nomor kendaraan dan kalimat poster/iklan panjang.
     """
+    if is_license_plate_text(text):
+        return None, None
+
     cleaned = clean_and_disambiguate_text(text).upper()
     if not cleaned or cleaned in _COMMON_EXCLUDE:
+        return None, None
+
+    # Teks penanda tiang bersifat ringkas (maks 2 kata & maks 16 karakter)
+    if len(cleaned) > 16 or len(cleaned.split()) > 2:
         return None, None
 
     lantai_found: Optional[str] = None
     blok_found:   Optional[str] = None
 
-    # Periksa kecocokan Lantai
+    # 1. Periksa kecocokan Lantai (exact full token)
     for pattern, fixed_label in _LANTAI_PATTERNS:
-        m = pattern.search(cleaned)
+        m = pattern.match(cleaned)
         if m:
             if fixed_label:
                 lantai_found = fixed_label
             else:
                 num = m.group(1)
                 full = m.group(0).upper()
-                if 'BASEMENT' in full:
+                if full.startswith('B'):
                     lantai_found = f"Basement {num}"
+                elif full.startswith('P'):
+                    lantai_found = f"P{num}"
                 else:
                     lantai_found = f"Level {num}"
             break
 
-    # Periksa kecocokan Blok (Pola standar: 1-2 huruf kapital + 1-2 digit)
-    # Contoh: A1, B1, B2, C1, D20, E19, GF-A
-    blok_match = re.search(r'\b([A-Z]{1,2}\d{1,2})\b', cleaned)
-    if blok_match:
-        candidate = blok_match.group(1)
+    # Jika sudah cocok sebagai penanda lantai (misal P1, P2, B1, LG), jangan diduplikasi jadi blok
+    if lantai_found:
+        return lantai_found, None
+
+    # 2. Periksa kecocokan Blok / Kode Tiang bertanda hubung (misal: G-15, J-15, J-13, A-02)
+    m_hyph = re.match(r'^([A-Z]{1,2})-(\d{1,2})$', cleaned)
+    if m_hyph:
+        candidate = f"{m_hyph.group(1)}-{m_hyph.group(2)}"
         if candidate not in _COMMON_EXCLUDE:
             blok_found = candidate
-    elif not lantai_found and re.match(r'^[A-Z]\d?$', cleaned):
-        if cleaned not in _COMMON_EXCLUDE:
-            blok_found = cleaned
+            return None, blok_found
+
+    # 3. Periksa kecocokan Blok standar tanpa strip (misal: E19, D19, A1, C2, D20)
+    m_std = re.match(r'^([A-Z]{1,2}\d{1,2})$', cleaned)
+    if m_std:
+        candidate = m_std.group(1)
+        if candidate not in _COMMON_EXCLUDE:
+            blok_found = candidate
 
     return lantai_found, blok_found
+
+
+# ─── Masking Kendaraan via YOLO11 (Anti-Plat Nomor) ──────────
+def _detect_vehicle_boxes(frame: np.ndarray) -> list[list[int]]:
+    """
+    Gunakan model YOLO11 yang sudah tersedia untuk mendeteksi bounding box kendaraan,
+    sehingga teks plat nomor di badan mobil/motor tidak pernah dianggap sebagai tiang parkir.
+    """
+    try:
+        import cv_processor as cvp
+        model = cvp._get_model()
+        device = cvp.get_device()
+        results = model(frame, conf=0.22, imgsz=640, device=device, verbose=False)
+        h, w = frame.shape[:2]
+        boxes: list[list[int]] = []
+        for box in results[0].boxes:
+            cls_id = int(box.cls[0].item())
+            if cls_id in cvp.VEHICLE_CLASS_IDS:
+                x1, y1, x2, y2 = [int(v) for v in box.xyxy[0].tolist()]
+                # Sedikit padding (4%) agar plat nomor di tepi bumper tetap tertutup
+                px = int((x2 - x1) * 0.04)
+                py = int((y2 - y1) * 0.04)
+                boxes.append([
+                    max(0, x1 - px),
+                    max(0, y1 - py),
+                    min(w, x2 + px),
+                    min(h, y2 + py),
+                ])
+        return boxes
+    except Exception as e:
+        logger.debug(f"[OCR] Skip YOLO vehicle masking: {e}")
+        return []
+
+
+def _bbox_inside_any_vehicle(text_bbox: list[list[int]], vehicle_boxes: list[list[int]]) -> bool:
+    """Kembalikan True jika pusat teks atau >= 35% area teks berada di dalam bounding box kendaraan."""
+    if not vehicle_boxes or not text_bbox:
+        return False
+    pts = np.array(text_bbox, dtype=np.int32)
+    tx1, ty1 = int(np.min(pts[:, 0])), int(np.min(pts[:, 1]))
+    tx2, ty2 = int(np.max(pts[:, 0])), int(np.max(pts[:, 1]))
+    cx = (tx1 + tx2) / 2.0
+    cy = (ty1 + ty2) / 2.0
+    t_area = max(1, (tx2 - tx1) * (ty2 - ty1))
+
+    for vx1, vy1, vx2, vy2 in vehicle_boxes:
+        if vx1 <= cx <= vx2 and vy1 <= cy <= vy2:
+            return True
+        ix = max(0, min(tx2, vx2) - max(tx1, vx1))
+        iy = max(0, min(ty2, vy2) - max(ty1, vy1))
+        if (ix * iy) / t_area >= 0.35:
+            return True
+    return False
 
 
 # ─── Ekstraksi & Pra-Pemrosesan Citra ─────────────────────────
@@ -402,56 +503,95 @@ def analyze_video(
         blok_hits:   dict[str, list[dict]] = {}
         all_raw_texts: list[str]           = []
 
-        best_detection_info: dict | None = None
-        highest_conf = 0.0
-
         for frame_idx, frame, _blur in frames_data:
             h, w = frame.shape[:2]
-            # Skala frame jika terlalu besar agar OCR efisien
-            scale = min(1.0, 960 / max(w, h, 1))
+            # 1. Deteksi semua kendaraan di frame agar teks plat nomor tidak pernah dianggap tiang
+            vehicle_boxes = _detect_vehicle_boxes(frame)
+
+            # 2. Jalankan OCR pada resolusi cukup tinggi (1280px) agar kode tiang menengah tetap terbaca
+            scale = min(1.0, 1280 / max(w, h, 1))
             work_frame = cv2.resize(frame, (int(w * scale), int(h * scale))) if scale < 1.0 else frame
 
-            # Coba membaca frame utama
+            detections: list[tuple[list[list[int]], str, float]] = []
             try:
-                detections = reader.readtext(work_frame, detail=1, paragraph=False)
+                raw_dets = reader.readtext(work_frame, detail=1, paragraph=False)
+                for bbox, text, conf in raw_dets:
+                    orig_bbox = [[int(pt[0] / scale), int(pt[1] / scale)] for pt in bbox]
+                    detections.append((orig_bbox, text, float(conf)))
             except Exception as e:
                 logger.warning(f"[OCR] Error EasyOCR frame {frame_idx}: {e}")
                 continue
 
-            # Jika tidak ada deteksi sama sekali, coba varian CLAHE
+            # 3. Jika belum ditemukan kode tiang valid pada pass utama, pindai zona tiang atas-tengah
+            #    pada resolusi penuh (100%) untuk menangkap tiang lebih jauh (misal P1 / J-13)
+            def _has_valid_pillar(det_list: list[tuple[list[list[int]], str, float]]) -> bool:
+                for ob, tx, cf in det_list:
+                    if cf < 0.35 or _bbox_inside_any_vehicle(ob, vehicle_boxes):
+                        continue
+                    pts_arr = np.array(ob, dtype=np.int32)
+                    cy_norm = float(np.mean(pts_arr[:, 1])) / max(1, h)
+                    if cy_norm > 0.78:
+                        continue
+                    lc, bc = parse_parking_identifiers(tx)
+                    if lc or bc:
+                        return True
+                return False
+
+            if scale < 0.99 and not _has_valid_pillar(detections):
+                band_y1 = int(h * 0.22)
+                band_y2 = int(h * 0.62)
+                band_crop = frame[band_y1:band_y2, :]
+                try:
+                    band_dets = reader.readtext(band_crop, detail=1, paragraph=False)
+                    for bbox, text, conf in band_dets:
+                        orig_bbox = [[int(pt[0]), int(pt[1] + band_y1)] for pt in bbox]
+                        detections.append((orig_bbox, text, float(conf)))
+                except Exception:
+                    pass
+
+            # 4. Fallback CLAHE jika tidak ada deteksi teks sama sekali
             if not detections:
                 variants = preprocess_image_variants(work_frame)
-                for _vname, vimg in variants[1:]:
+                for _vname, vimg in variants[1:2]:
                     try:
                         v_dets = reader.readtext(vimg, detail=1, paragraph=False)
-                        if v_dets:
-                            detections = v_dets
+                        for bbox, text, conf in v_dets:
+                            orig_bbox = [[int(pt[0] / scale), int(pt[1] / scale)] for pt in bbox]
+                            detections.append((orig_bbox, text, float(conf)))
+                        if detections:
                             break
                     except Exception:
                         pass
 
-            for bbox, text, conf in detections:
+            for orig_bbox, text, conf_val in detections:
                 raw_text = text.strip()
                 if not raw_text or len(raw_text) < 2:
                     continue
 
-                all_raw_texts.append(raw_text)
-                conf_val = float(conf)
+                # Tolak teks yang jatuh di dalam bounding box kendaraan (plat nomor, stiker mobil, helm)
+                if _bbox_inside_any_vehicle(orig_bbox, vehicle_boxes):
+                    logger.debug(f"[OCR] Abaikan teks pada kendaraan/plat nomor: '{raw_text}'")
+                    continue
 
-                # Sesuaikan koordinat bbox jika sebelumnya di-resize
-                orig_bbox = []
-                for pt in bbox:
-                    ox = int(pt[0] / scale)
-                    oy = int(pt[1] / scale)
-                    orig_bbox.append([ox, oy])
+                # Tolak teks di lantai/jalan bawah (y > 78% tinggi frame)
+                pts_arr = np.array(orig_bbox, dtype=np.int32)
+                cy_norm = float(np.mean(pts_arr[:, 1])) / max(1, h)
+                if cy_norm > 0.78:
+                    continue
+
+                all_raw_texts.append(raw_text)
 
                 # Parse kemungkinan kode tiang (Lantai & Blok)
                 lantai_cand, blok_cand = parse_parking_identifiers(raw_text)
+                if not lantai_cand and not blok_cand:
+                    continue
 
                 det_entry = {
                     "raw": raw_text,
                     "confidence": conf_val,
                     "frame_idx": frame_idx,
+                    "frame": frame,
+                    "bbox": orig_bbox,
                 }
 
                 if lantai_cand:
@@ -459,42 +599,9 @@ def analyze_video(
                 if blok_cand:
                     blok_hits.setdefault(blok_cand, []).append(det_entry)
 
-                # Lacak deteksi kode tiang terbaik untuk bukti visual
-                if (blok_cand or lantai_cand) and conf_val > highest_conf:
-                    highest_conf = conf_val
-                    best_label = blok_cand if blok_cand else (lantai_cand or raw_text)
-                    best_detection_info = {
-                        "frame": frame,
-                        "frame_idx": frame_idx,
-                        "bbox": orig_bbox,
-                        "label": best_label,
-                        "confidence": conf_val,
-                        "text": raw_text,
-                    }
-
         result["raw_texts"] = sorted(set(all_raw_texts))
 
-        # ─── Bentuk Bukti Visual Beranotasi & Crop ────────────────
-        if best_detection_info:
-            b_frame = best_detection_info["frame"]
-            b_idx   = best_detection_info["frame_idx"]
-            b_bbox  = best_detection_info["bbox"]
-            b_label = best_detection_info["label"]
-            b_conf  = best_detection_info["confidence"]
-
-            annotated_frame, pillar_crop, text_crop = detect_and_crop_pillar(
-                b_frame, b_bbox, b_label, b_conf
-            )
-
-            result["best_frame_b64"]      = _encode_jpeg_b64(annotated_frame, quality=80)
-            result["best_frame_orig_b64"] = _encode_jpeg_b64(b_frame, quality=80)
-            result["pillar_crop_b64"]     = _encode_jpeg_b64(pillar_crop, quality=85)
-            result["text_crop_b64"]       = _encode_jpeg_b64(text_crop, quality=90)
-            result["best_frame_idx"]      = b_idx
-            result["best_text"]           = best_label
-            result["best_confidence"]     = round(b_conf, 3)
-
-        # ─── Agregasi Kandidat Lantai & Blok ───────────────────────
+        # ─── Agregasi Kandidat Lantai & Blok (Voting Multi-Frame) ─
         lantai_results = []
         for lantai, entries in lantai_hits.items():
             confs = [e["confidence"] for e in entries]
@@ -505,8 +612,9 @@ def analyze_video(
                 "confidence": round(sum(confs) / len(confs), 3),
                 "frame_idx": best_e["frame_idx"],
                 "source_text": best_e["raw"],
+                "_best_entry": best_e,
             })
-        result["lantai_candidates"] = sorted(lantai_results, key=lambda x: (-x["count"], -x["confidence"]))
+        lantai_results.sort(key=lambda x: (-x["count"], -x["confidence"]))
 
         blok_results = []
         for blok, entries in blok_hits.items():
@@ -518,8 +626,52 @@ def analyze_video(
                 "confidence": round(sum(confs) / len(confs), 3),
                 "frame_idx": best_e["frame_idx"],
                 "source_text": best_e["raw"],
+                "_best_entry": best_e,
             })
-        result["blok_candidates"] = sorted(blok_results, key=lambda x: (-x["count"], -x["confidence"]))
+        blok_results.sort(key=lambda x: (-x["count"], -x["confidence"]))
+
+        # Pilih bukti visual dari kandidat pemenang konsisten (prioritas blok, lalu lantai)
+        winner_entry: dict | None = None
+        winner_label = ""
+        highest_conf = 0.0
+        if blok_results and (not lantai_results or blok_results[0]["count"] >= 2 or blok_results[0]["confidence"] >= 0.45):
+            winner_entry = blok_results[0]["_best_entry"]
+            winner_label = (
+                f"{lantai_results[0]['value']} / {blok_results[0]['value']}"
+                if lantai_results
+                else blok_results[0]["value"]
+            )
+            highest_conf = max(
+                blok_results[0]["confidence"],
+                lantai_results[0]["confidence"] if lantai_results else 0.0,
+            )
+        elif lantai_results:
+            winner_entry = lantai_results[0]["_best_entry"]
+            winner_label = lantai_results[0]["value"]
+            highest_conf = lantai_results[0]["confidence"]
+
+        # Bersihkan field internal sebelum dikembalikan sebagai JSON
+        result["lantai_candidates"] = [{k: v for k, v in r.items() if k != "_best_entry"} for r in lantai_results]
+        result["blok_candidates"]   = [{k: v for k, v in r.items() if k != "_best_entry"} for r in blok_results]
+
+        # ─── Bentuk Bukti Visual Beranotasi & Crop ────────────────
+        if winner_entry is not None:
+            b_frame = winner_entry["frame"]
+            b_idx   = winner_entry["frame_idx"]
+            b_bbox  = winner_entry["bbox"]
+            b_conf  = winner_entry["confidence"]
+
+            annotated_frame, pillar_crop, text_crop = detect_and_crop_pillar(
+                b_frame, b_bbox, winner_label, b_conf
+            )
+
+            result["best_frame_b64"]      = _encode_jpeg_b64(annotated_frame, quality=80)
+            result["best_frame_orig_b64"] = _encode_jpeg_b64(b_frame, quality=80)
+            result["pillar_crop_b64"]     = _encode_jpeg_b64(pillar_crop, quality=85)
+            result["text_crop_b64"]       = _encode_jpeg_b64(text_crop, quality=90)
+            result["best_frame_idx"]      = b_idx
+            result["best_text"]           = winner_label
+            result["best_confidence"]     = round(highest_conf, 3)
 
         # ─── Klasifikasi Status Akhir ──────────────────────────────
         has_blok = len(result["blok_candidates"]) > 0
