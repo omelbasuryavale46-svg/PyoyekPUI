@@ -390,13 +390,26 @@ class _CameraStabilizer:
         gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
         self.ref_kp, self.ref_des = self.orb.detectAndCompute(gray, None)
 
-    def update(self, frame: np.ndarray) -> np.ndarray:
+    def update(self, frame: np.ndarray, vehicle_boxes: list[dict] | None = None) -> np.ndarray:
         if self.ref_des is None or self.ref_kp is None or len(self.ref_kp) < 20:
             return self.last_M
         h, w = frame.shape[:2]
         small = cv2.resize(frame, (0, 0), fx=self.scale, fy=self.scale, interpolation=cv2.INTER_AREA)
         gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-        kp, des = self.orb.detectAndCompute(gray, None)
+        # Mask area kendaraan agar mobil melintas tidak menarik pelacakan latar kamera
+        orb_mask = None
+        if vehicle_boxes:
+            sh, sw = gray.shape[:2]
+            orb_mask = np.full((sh, sw), 255, dtype=np.uint8)
+            for v in vehicle_boxes:
+                b = v.get("bbox", [])
+                if len(b) == 4:
+                    vx1 = max(0, int(b[0] * self.scale))
+                    vy1 = max(0, int(b[1] * self.scale))
+                    vx2 = min(sw, int(b[2] * self.scale))
+                    vy2 = min(sh, int(b[3] * self.scale))
+                    orb_mask[vy1:vy2, vx1:vx2] = 0
+        kp, des = self.orb.detectAndCompute(gray, orb_mask)
         if des is None or kp is None or len(kp) < 20:
             return self.last_M
 
@@ -543,7 +556,7 @@ def _run_processing(
 
             # Inferensi YOLO langsung pada frame pertama, lalu setiap frame_interval frame
             if frame_count == 1 or frame_count % frame_interval == 0:
-                stabilizer.update(frame)
+                stabilizer.update(frame, latest_vehicle_boxes)
                 active_slots = stabilizer.transform_slots(slots)
                 latest_vehicle_boxes = _infer_occupancy(
                     frame, active_slots,
@@ -893,13 +906,13 @@ def _detect_floor_marked_slots(
     car_mask_inner = cv2.erode(car_mask, cv2.getStructuringElement(cv2.MORPH_RECT, (9, 9)))
 
     hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
-    # 1. Marka kuning (HSV + Lab b* untuk cat kuning pudar/terkena pantulan lampu)
-    yellow_hsv = cv2.inRange(hsv, np.array([14, 36, 100]), np.array([36, 255, 255]))
+    # 1. Marka kuning (Hue 14..30 — hindari Hue 33..38 yang merupakan cat pilar hijau!)
+    yellow_hsv = cv2.inRange(hsv, np.array([14, 36, 105]), np.array([30, 255, 255]))
     lab = cv2.cvtColor(roi, cv2.COLOR_BGR2LAB)
     b_ch = lab[:, :, 2]
     b_diff = cv2.subtract(b_ch, cv2.GaussianBlur(b_ch, (41, 41), 0))
     yellow_faded = cv2.bitwise_and(
-        cv2.inRange(hsv, np.array([12, 22, 110]), np.array([38, 255, 255])),
+        cv2.inRange(hsv, np.array([12, 22, 110]), np.array([30, 255, 255])),
         cv2.inRange(b_diff, 8, 255),
     )
     yellow_mask = cv2.bitwise_or(yellow_hsv, yellow_faded)
@@ -966,7 +979,8 @@ def _detect_floor_marked_slots(
         for cl in sorted(clusters, key=lambda c: c["x_ref"]):
             pts = np.array(cl["pts"], dtype=np.float32)
             ys, xs = pts[:, 1], pts[:, 0]
-            if ys.max() - ys.min() < h * 0.07:
+            # Garis marka pembatas slot depan harus cukup panjang & menjangkau lantai depan (by >= 72% h)
+            if ys.max() - ys.min() < h * 0.07 or ys.max() < h * 0.72:
                 continue
             a, b = np.polyfit(ys, xs, 1)
             xr = float(a * y_ref + b)
@@ -988,6 +1002,7 @@ def _detect_floor_marked_slots(
                 da = li["a"] - lj["a"]
                 if dx_ref >= w * 0.13 and da >= 0.18:
                     y_vp = -(li["b"] - lj["b"]) / da
+                    # Titik hilang harus di atas area parkir (tidak boleh berpotongan di lantai)
                     if -h * 0.35 <= y_vp <= h * 0.65:
                         cand_w = dp[j][0] + li["w"] + 450.0
                         if cand_w > dp[i][0]:
@@ -1018,6 +1033,18 @@ def _detect_floor_marked_slots(
         return []
 
     # Model perspektif linier a(x_ref) = m * x_ref + c
+    # Buang garis outlier yang kemiringannya melenceng jauh dari kipas titik hilang konsisten
+    if len(fan) >= 3:
+        xrs_all = np.array([l["xr"] for l in fan], dtype=np.float64)
+        slopes_all = np.array([l["a"] for l in fan], dtype=np.float64)
+        m_tmp, c_tmp = np.polyfit(xrs_all, slopes_all, 1)
+        filtered_fan = [
+            l for l in fan
+            if abs(l["a"] - (m_tmp * l["xr"] + c_tmp)) <= 0.45
+        ]
+        if len(filtered_fan) >= 2:
+            fan = filtered_fan
+
     xrs = np.array([l["xr"] for l in fan], dtype=np.float64)
     slopes = np.array([l["a"] for l in fan], dtype=np.float64)
     m_slope, c_slope = np.polyfit(xrs, slopes, 1)
@@ -1139,7 +1166,7 @@ def _detect_floor_marked_slots(
                 [int(max(0, min(w - 1, br_x - bot_pad))), y_b],
                 [int(max(0, min(w - 1, bl_x + bot_pad))), y_b],
             ]
-            if (poly[1][0] - poly[0][0]) < w * 0.055 or (poly[2][0] - poly[3][0]) < w * 0.07:
+            if (poly[1][0] - poly[0][0]) < w * 0.042 or (poly[2][0] - poly[3][0]) < w * 0.065:
                 continue
 
             max_ov = max(
@@ -1309,8 +1336,12 @@ def _detect_slots_from_frame(
                         ry2 = int(max(0, min(h - 1, raw_ry2)))
 
                         cand_bbox = [gx1, min(ly1, ry1), gx2, max(ly2, ry2)]
-                        # Jangan buat slot kosong menimpa kendaraan lain yang terdeteksi
-                        if any(_box_2d_overlap(cand_bbox, ob) > 0.28 for ob in boxes):
+                        # Jangan buat slot kosong menimpa kendaraan lain pada kedalaman/baris yang sama
+                        same_depth_boxes = [
+                            ob for ob in boxes
+                            if ob[3] >= min(ly2, ry2) - int(0.35 * max(1, max(ly2, ry2) - min(ly1, ry1)))
+                        ]
+                        if any(_box_2d_overlap(cand_bbox, ob) > 0.28 for ob in same_depth_boxes):
                             continue
                         if not _overlaps_existing(cand_bbox, thresh=0.25):
                             candidate_slots.append({
